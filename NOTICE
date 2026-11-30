@@ -11,3 +11,7 @@ magpie-agent-purge
 声明，并在网关 hook 的协议落点（anthropic / chat / responses / gemini）、
 人设读取方式（~/.agent-purge/state.json 与 personas/<id>.md）和 magpie 页面
 桥接方式上延续其设计。hooks.js、页面与测试为本仓库重新实现。
+
+随包内置的 personas/（除 neutral.md 外）同步自 ZiChuanLan/some-magic：
+
+  https://github.com/ZiChuanLan/some-magic

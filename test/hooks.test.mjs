@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const { onRequest, purgeHome, resolvePersona, stripIdentity, stripFrontmatter } = await import("../hooks.js");
 
@@ -300,5 +302,23 @@ describe("插件自带的人设", () => {
 		const r = resolvePersona({ persona: "nobody" }, home, "claude");
 		assert.equal(r.source, "none");
 		assert.equal(r.text, "");
+	});
+
+	it("清单 page/personas.js 的每一项都与 personas/<id>.md 精确匹配且可兜底读取", () => {
+		home = makeHome();
+		const root = fileURLToPath(new URL("..", import.meta.url));
+		const sandbox = { window: {} };
+		runInNewContext(readFileSync(join(root, "page", "personas.js"), "utf8"), sandbox);
+		const catalog = sandbox.window.PERSONAS;
+		const files = new Set(readdirSync(join(root, "personas")).filter((f) => f.endsWith(".md")));
+		assert.ok(Array.isArray(catalog) && catalog.length > 0);
+		assert.equal(catalog.length, files.size, "清单条目数与 personas/*.md 文件数一致");
+		for (const item of catalog) {
+			assert.ok(files.has(`${item.id}.md`), `文件名大小写必须与 id 一致: ${item.id}.md`);
+			const r = resolvePersona({ persona: item.id }, home, "claude");
+			assert.equal(r.source, "bundled", `${item.id} 应命中 bundled`);
+			assert.ok(r.text.length > 0, `${item.id} 正文不能为空`);
+			assert.ok(!r.text.startsWith("---"), `${item.id} frontmatter 不应进 prompt`);
+		}
 	});
 });

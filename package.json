@@ -1,6 +1,6 @@
 {
   "name": "magpie-agent-purge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "magpie gateway hook: rewrite the system prompt of every proxied agent request with an agent-purge persona",
   "type": "module",
   "license": "MIT",
