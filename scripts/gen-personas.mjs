@@ -26,13 +26,18 @@ const list = readdirSync(dir)
 	.filter((file) => file.endsWith(".md") && file !== "active.md") // active.md 是同步副本，不是可选人设
 	.map((file) => {
 		const frontmatter = readFileSync(join(dir, file), "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
-		return {
+		const entry = {
 			id: field(frontmatter, "id") || file.replace(/\.md$/, ""),
 			name: field(frontmatter, "name"),
 			description: field(frontmatter, "description"),
 		};
+		const category = field(frontmatter, "category");
+		if (category) entry.category = category;
+		const orderRaw = Number.parseInt(field(frontmatter, "order"), 10);
+		if (Number.isFinite(orderRaw)) entry.order = orderRaw;
+		return entry;
 	})
-	.sort((a, b) => a.id.localeCompare(b.id));
+	.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
 
 // 往前 ./page/personas.js 或 ./page/personas.local.js 里写
 const local = process.argv.includes("--local");

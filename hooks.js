@@ -19,11 +19,14 @@
 //                           磁盘缺某个人设时用插件自带的 personas/ 兜底
 //
 // 插件 options（magpie plugin options magpie-agent-purge '<json>'）：
-//   mode            覆盖 state.json 的默认模式
-//   persona         覆盖当前人设 id
-//   agents          只对这些 magpie agent 生效，如 ["claude","codex"]
-//   disabledAgents  排除这些 magpie agent，如 ["claude"]；优先级高于 agents
-//   inlinePersonas  页面导入的人设 [{ id, name, text }]；与磁盘同名时优先
+//   mode                 覆盖 state.json 的默认模式
+//   persona              覆盖当前人设 id（优先级高于 modelPersonas）
+//   agents               只对这些 magpie agent 生效，如 ["claude","codex"]
+//   disabledAgents       排除这些 magpie agent，如 ["claude"]；优先级高于 agents
+//   inlinePersonas       页面导入的人设 [{ id, name, text }]；与磁盘同名时优先
+//   modelPersonas        按模型正则自动路由人设 [{ match, persona, mode? }]；
+//                        persona 为 "__off__" 时跳过注入，mode 可覆盖单条规则模式
+//   modelPersonasAgents  仅对这些 magpie agent 启用 modelPersonas；空或省略 = 全部已启用 agent
 //
 // 失败一律 fail-open：改不动就返回 undefined，让请求原样通过。
 import { readFileSync, statSync } from "node:fs";
@@ -113,7 +116,8 @@ function activation(state, agent) {
 	};
 }
 
-// 人设文件在每个请求里都可能被读；只在 mtime/size 变化时重新读盘。
+// 人设文件在每个请求里都可能被读；只在文件元信息变化时重新读盘，最多缓存 32 份（LRU）。
+const MAX_CACHE_ENTRIES = 32;
 const personaCache = new Map();
 
 function readMdFile(file) {
@@ -123,17 +127,64 @@ function readMdFile(file) {
 	} catch {
 		return "";
 	}
-	const sig = `${stat.mtimeMs}:${stat.size}`;
+	const sig = `${stat.dev}:${stat.ino}:${stat.ctimeMs}:${stat.mtimeMs}:${stat.size}`;
 	const cached = personaCache.get(file);
-	if (cached && cached.sig === sig) return cached.text;
+	if (cached && cached.sig === sig) {
+		personaCache.delete(file);
+		personaCache.set(file, cached);
+		return cached.text;
+	}
 	let text = "";
 	try {
 		text = stripFrontmatter(readFileSync(file, "utf8"));
 	} catch {
 		text = "";
 	}
+	personaCache.delete(file);
 	personaCache.set(file, { sig, text });
+	if (personaCache.size > MAX_CACHE_ENTRIES) {
+		personaCache.delete(personaCache.keys().next().value);
+	}
 	return text;
+}
+
+function resolveModelRule(options, agent, modelName) {
+	const scopedAgents = Array.isArray(options.modelPersonasAgents)
+		? options.modelPersonasAgents.filter((a) => typeof a === "string" && a)
+		: [];
+	if (scopedAgents.length > 0 && !scopedAgents.includes(agent)) {
+		return null;
+	}
+	if (!modelName || !Array.isArray(options.modelPersonas)) return null;
+	for (const rule of options.modelPersonas) {
+		if (
+			!rule ||
+			typeof rule.match !== "string" ||
+			!rule.match.trim() ||
+			typeof rule.persona !== "string" ||
+			!rule.persona.trim()
+		) {
+			continue;
+		}
+		try {
+			if (new RegExp(rule.match, "i").test(modelName)) {
+				return {
+					persona: rule.persona.trim(),
+					mode: MODES.has(rule.mode) ? rule.mode : null,
+				};
+			}
+		} catch {
+			/* ignore invalid regex rule */
+		}
+	}
+	return null;
+}
+
+function pickModel(body, ctx) {
+	for (const candidate of [body?.model, ctx?.model]) {
+		if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+	}
+	return "";
 }
 
 function exists(file) {
@@ -156,17 +207,31 @@ function readPersonaFile(home, id) {
 }
 
 /** 决定这次请求用哪个模式、哪段人设正文。 */
-export function resolvePersona(options = {}, home = purgeHome(), agent = null) {
+export function resolvePersona(options = {}, home = purgeHome(), agent = null, modelName = "") {
 	const cfg = activation(readState(home), agent);
 	const inline = Array.isArray(options.inlinePersonas) ? options.inlinePersonas : [];
-	// 停用优先于一切：options.mode 也不能把总暂停 / 分家停用顶回来
+	// 停用优先于一切：options.mode 与 modelPersonas 也不能把总暂停 / 分家停用顶回来
 	if (cfg.blockedBy) return { mode: "off", text: "", source: "none", blockedBy: cfg.blockedBy };
 
-	// 显式给了 persona 就以它为准；给了不合法的 id 视为没有，不回落到 state，
-	// 免得一个手滑的 id 静默换成另一个人设。
+	// 显式给了 persona 就以它为准（优先于 modelPersonas）；给了不合法的 id 视为没有，
+	// 不回落到 state，免得一个手滑的 id 静默换成另一个人设。
 	const explicit = typeof options.persona === "string" && options.persona.length > 0;
-	const wanted = explicit ? (isSafePersonaId(options.persona) ? options.persona : null) : cfg.persona;
-	const mode = MODES.has(options.mode) ? options.mode : cfg.mode;
+	const modelRule = explicit ? null : resolveModelRule(options, agent, modelName);
+
+	if (options.mode === "off" || modelRule?.persona === "__off__" || modelRule?.mode === "off") {
+		return { mode: "off", text: "", source: "none", blockedBy: null };
+	}
+
+	const wanted = explicit
+		? isSafePersonaId(options.persona)
+			? options.persona
+			: null
+		: modelRule
+			? isSafePersonaId(modelRule.persona)
+				? modelRule.persona
+				: null
+			: cfg.persona;
+	const mode = modelRule?.mode || (MODES.has(options.mode) ? options.mode : cfg.mode);
 	if (!wanted) return { mode, text: "", source: "none", blockedBy: null };
 
 	// 页面导入的人设存在 options 里：命中就不读盘
@@ -198,6 +263,29 @@ function textOf(content) {
 	return "";
 }
 
+function countCacheControls(body) {
+	let count = body?.cache_control ? 1 : 0;
+	if (Array.isArray(body?.system)) {
+		for (const block of body.system) if (block?.cache_control) count++;
+	}
+	if (Array.isArray(body?.tools)) {
+		for (const tool of body.tools) if (tool?.cache_control) count++;
+	}
+	if (Array.isArray(body?.messages)) {
+		for (const message of body.messages) {
+			if (Array.isArray(message?.content)) {
+				for (const part of message.content) {
+					if (part?.cache_control) count++;
+					if (Array.isArray(part?.content)) {
+						for (const sub of part.content) if (sub?.cache_control) count++;
+					}
+				}
+			}
+		}
+	}
+	return count;
+}
+
 // 四种 agent API 的 system 落点。Anthropic 的块结构（含 cache_control）尽量原地保留：
 // 拍平成字符串会让客户端自己的缓存断点失效，每一轮都重新计费。
 function rewriteAnthropic(body, persona, mode) {
@@ -210,14 +298,21 @@ function rewriteAnthropic(body, persona, mode) {
 			: Array.isArray(current)
 				? current.filter((b) => b && typeof b === "object").map((b) => ({ ...b }))
 				: [];
+	const firstCc = blocks.find((b) => b?.cache_control && typeof b.cache_control === "object")?.cache_control;
 	if (mode === "strict") {
-		body.system = [{ type: "text", text: persona }];
+		const block = { type: "text", text: persona };
+		if (firstCc) block.cache_control = { ...firstCc };
+		body.system = [block];
 		return;
 	}
 	if (mode === "replace") {
 		for (const block of blocks) if (typeof block.text === "string") block.text = stripIdentity(block.text);
 	}
-	body.system = [{ type: "text", text: persona }, ...blocks];
+	const head = { type: "text", text: persona };
+	if (firstCc && persona.length >= 2048 && countCacheControls(body) < 4) {
+		head.cache_control = { ...firstCc };
+	}
+	body.system = [head, ...blocks];
 }
 
 function rewriteChat(body, persona, mode) {
@@ -292,7 +387,7 @@ export async function onRequest(body, ctx = {}) {
 		if (!body || typeof body !== "object" || Array.isArray(body)) return;
 
 		const options = ctx.options && typeof ctx.options === "object" && !Array.isArray(ctx.options) ? ctx.options : {};
-		const { mode, text } = resolvePersona(options, purgeHome(), ctx.agent);
+		const { mode, text } = resolvePersona(options, purgeHome(), ctx.agent, pickModel(body, ctx));
 		if (mode === "off" || !text) {
 			report(ctx, "skipped", 0);
 			return;

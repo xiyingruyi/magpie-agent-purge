@@ -36,6 +36,27 @@ magpie plugin options magpie-agent-purge '{"mode":"append","persona":"neutral","
 | `agents` | 只对这些 magpie agent 生效，例如 `["claude","codex"]`；空数组 = 全部 |
 | `disabledAgents` | 排除这些 magpie agent，例如 `["claude"]`；优先级高于 `agents` |
 | `inlinePersonas` | 插件页导入的人设 `[{id,name,text}]`；与磁盘同名时以它为准 |
+| `modelPersonas` | 按模型正则自动路由人设 `[{"match":"claude","persona":"terse","mode":"append"},{"match":"gpt-4o","persona":"__off__"}]` |
+| `modelPersonasAgents` | 仅对列表内 Agent 启用 `modelPersonas`；省略或空数组 = 对所有已启用 Agent 生效 |
+
+**人设与模式优先级**：
+
+- **总开关始终最优先**：`state.json` 总暂停 / 分家停用、`options.mode === "off"`、`disabledAgents` / `agents` 过滤。
+- **人设解析**：`options.persona`（显式手动指定） > `modelPersonas`（按顺序大小写不敏感正则匹配 `body.model || ctx.model`，首条命中生效，`"__off__"` 表示跳过注入） > `state.json`（含分家 `overrides`）。
+- **模式解析**：`options.mode === "off"` > 命中规则的 `rule.mode` > `options.mode` > `state.json` 默认/分家模式。
+
+```json
+{
+  "mode": "replace",
+  "modelPersonas": [
+    { "match": "claude", "persona": "terse", "mode": "append" },
+    { "match": "gpt-4o", "persona": "__off__" }
+  ],
+  "modelPersonasAgents": ["claude", "codex"]
+}
+```
+
+插件页提供「按模型指定人设」折叠面板（支持模型名实时试测高亮、单规则模式、正则校验、排序、单模型关闭、生效软件勾选及一键恢复按模型分流）以及按 frontmatter `category` 与已导入自动分组的分类筛选栏。
 
 ## 四种模式
 
@@ -91,7 +112,7 @@ description: 中文、先结论、修改前先读代码
 
 | `ctx.protocol` | system 落点 |
 |---|---|
-| `anthropic` | `body.system`（字符串或 text 块数组，保留 `cache_control`） |
+| `anthropic` | `body.system`（字符串或 text 块数组；启用 `cache_control` 时 `strict` 保留原断点，`append`/`replace` 在人设 ≥ 2048 字符且全请求断点 < 4 时为人设块补充缓存断点并保留 `ttl`） |
 | `chat` | `messages` 里的 `system` / `developer` 消息 |
 | `responses` | `body.instructions` |
 | `gemini` | `systemInstruction.parts` / `system_instruction.parts` |

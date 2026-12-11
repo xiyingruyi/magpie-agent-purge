@@ -322,3 +322,214 @@ describe("插件自带的人设", () => {
 		}
 	});
 });
+
+describe("按模型自动路由与缓存", () => {
+	const modelRules = [
+		{ match: "[invalid(", persona: "beta" }, // 非法正则应被安全忽略
+		{ match: "claude", persona: "beta" },
+		{ match: "gpt-4o", persona: "__off__" },
+		{ match: "deepseek", persona: "alpha" },
+	];
+
+	beforeEach(() => {
+		home = makeHome({
+			persona: "canary",
+			default: { harness: "codex", mode: "strict" },
+			overrides: { claude: { persona: "alpha", mode: "strict" } },
+		});
+		writeFileSync(join(home, "personas", "alpha.md"), "---\nname: Alpha\n---\nPERSONA_ALPHA");
+		writeFileSync(join(home, "personas", "beta.md"), "---\nname: Beta\n---\nPERSONA_BETA");
+	});
+
+	it("按模型正则大小写不敏感匹配，并覆盖 state.overrides", async () => {
+		const body = { ...bodies.anthropic(), model: "Claude-3-5-Sonnet" };
+		await onRequest(body, ctx("anthropic", { mode: "strict", modelPersonas: modelRules }, "claude"));
+		assert.equal(systemOf.anthropic(body), "PERSONA_BETA");
+	});
+
+	it("支持 ctx.model 回退，且交替读取多个磁盘人设不串台", async () => {
+		const body = bodies.chat();
+		await onRequest(body, {
+			protocol: "chat",
+			agent: "codex",
+			model: "deepseek-chat",
+			options: { mode: "strict", modelPersonas: modelRules },
+			report: () => {},
+		});
+		assert.equal(systemOf.chat(body), "PERSONA_ALPHA");
+	});
+
+	it("__off__ 跳过注入并上报 skipped", async () => {
+		const body = { ...bodies.anthropic(), model: "gpt-4o-mini" };
+		const reports = [];
+		const result = await onRequest(body, {
+			protocol: "anthropic",
+			agent: "claude",
+			options: { mode: "strict", modelPersonas: modelRules },
+			report: (state, bytes) => reports.push([state, bytes]),
+		});
+		assert.equal(result, undefined);
+		assert.deepEqual(reports, [["skipped", 0]]);
+		assert.equal(body.system, HOST);
+	});
+
+	it("options.persona 显式指定优先于 modelPersonas（含 __off__）", async () => {
+		const body = { ...bodies.anthropic(), model: "gpt-4o" };
+		await onRequest(body, ctx("anthropic", { mode: "strict", persona: "canary", modelPersonas: modelRules }, "claude"));
+		assert.equal(systemOf.anthropic(body), PERSONA);
+	});
+
+	it("modelPersonasAgents 限定仅对指定 agent 生效", async () => {
+		const body = { ...bodies.anthropic(), model: "claude-3-5-sonnet" };
+		await onRequest(
+			body,
+			ctx(
+				"anthropic",
+				{ mode: "strict", modelPersonas: [{ match: "claude", persona: "beta" }], modelPersonasAgents: ["codex"] },
+				"claude",
+			),
+		);
+		assert.equal(systemOf.anthropic(body), "PERSONA_ALPHA");
+	});
+
+	it("非字符串 body.model 回退到 ctx.model 且空 match 被忽略", async () => {
+		const body = bodies.anthropic();
+		body.model = { id: "gpt-4o" };
+		await onRequest(body, {
+			protocol: "anthropic",
+			agent: "claude",
+			model: "claude-3-5-sonnet",
+			options: {
+				mode: "strict",
+				modelPersonas: [
+					{ match: "   ", persona: "__off__" },
+					{ match: "claude", persona: "beta" },
+				],
+			},
+			report: () => {},
+		});
+		assert.equal(systemOf.anthropic(body), "PERSONA_BETA");
+	});
+
+	it("多文件 LRU 缓存超过 32 个文件后仍正常读取", async () => {
+		for (let i = 0; i < 34; i++) {
+			const pid = `lru-${i}`;
+			writeFileSync(join(home, "personas", `${pid}.md`), `PERSONA_${i}`);
+			const req = { ...bodies.anthropic(), model: `model-${i}` };
+			await onRequest(
+				req,
+				ctx("anthropic", { mode: "strict", modelPersonas: [{ match: `^model-${i}$`, persona: pid }] }, "claude"),
+			);
+			assert.equal(systemOf.anthropic(req), `PERSONA_${i}`);
+		}
+	});
+
+	it("规则独立 mode 覆盖非 off 全局 mode；全局 off 与 state 停用仍最优先", async () => {
+		const rAppend = { ...bodies.anthropic(), model: "claude-3-5-sonnet" };
+		await onRequest(
+			rAppend,
+			ctx("anthropic", { mode: "strict", modelPersonas: [{ match: "claude", persona: "beta", mode: "append" }] }, "claude"),
+		);
+		assert.equal(systemOf.anthropic(rAppend), `PERSONA_BETA\n\n${HOST}`);
+
+		const rGlobalOff = { ...bodies.anthropic(), model: "claude-3-5-sonnet" };
+		assert.equal(
+			await onRequest(
+				rGlobalOff,
+				ctx("anthropic", { mode: "off", modelPersonas: [{ match: "claude", persona: "beta", mode: "append" }] }, "claude"),
+			),
+			undefined,
+		);
+		assert.equal(rGlobalOff.system, HOST);
+
+		const rRuleOff = { ...bodies.anthropic(), model: "claude-3-5-sonnet" };
+		assert.equal(
+			await onRequest(
+				rRuleOff,
+				ctx("anthropic", { mode: "strict", modelPersonas: [{ match: "claude", persona: "beta", mode: "off" }] }, "claude"),
+			),
+			undefined,
+		);
+		assert.equal(rRuleOff.system, HOST);
+
+		home = makeHome({ persona: "canary", default: { mode: "off" } });
+		const rPaused = { ...bodies.anthropic(), model: "claude-3-5-sonnet" };
+		assert.equal(
+			await onRequest(
+				rPaused,
+				ctx("anthropic", { mode: "strict", modelPersonas: [{ match: "claude", persona: "neutral", mode: "append" }] }, "claude"),
+			),
+			undefined,
+		);
+		assert.equal(rPaused.system, HOST);
+	});
+
+	it("modelPersonas 命中磁盘缺失人设时仍可兜底插件自带 personas/", async () => {
+		const body = { ...bodies.anthropic(), model: "claude-3-5-sonnet" };
+		await onRequest(
+			body,
+			ctx("anthropic", { mode: "strict", modelPersonas: [{ match: "claude", persona: "neutral" }] }, "claude"),
+		);
+		assert.ok(systemOf.anthropic(body).length > 0 && !systemOf.anthropic(body).startsWith("---"));
+	});
+});
+
+describe("Anthropic Prompt Cache 断点保留", () => {
+	const longId = "long-cc";
+	const longText = "X".repeat(2100);
+
+	beforeEach(() => {
+		writeFileSync(join(home, "personas", `${longId}.md`), longText);
+	});
+
+	it("strict 保留原 cache_control 与 ttl", async () => {
+		const body = {
+			system: [{ type: "text", text: HOST, cache_control: { type: "ephemeral", ttl: "1h" } }],
+			messages: [{ role: "user", content: "hi" }],
+		};
+		await onRequest(body, ctx("anthropic", { mode: "strict", persona: longId }, "claude"));
+		assert.deepEqual(body.system[0].cache_control, { type: "ephemeral", ttl: "1h" });
+	});
+
+	it("append 在人设 >= 2048 且总断点 < 4 时为人设块补充 cache_control", async () => {
+		const body = {
+			system: [{ type: "text", text: HOST, cache_control: { type: "ephemeral" } }],
+			messages: [{ role: "user", content: "hi" }],
+		};
+		await onRequest(body, ctx("anthropic", { mode: "append", persona: longId }, "claude"));
+		assert.deepEqual(body.system[0].cache_control, { type: "ephemeral" });
+	});
+
+	it("总断点已达 4 个时不追加第 5 个 cache_control（含顶层与嵌套 tool_result）", async () => {
+		const full = {
+			system: [{ type: "text", text: HOST, cache_control: { type: "ephemeral" } }],
+			tools: [
+				{ name: "t1", cache_control: { type: "ephemeral" } },
+				{ name: "t2", cache_control: { type: "ephemeral" } },
+			],
+			messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
+		};
+		await onRequest(full, ctx("anthropic", { mode: "append", persona: longId }, "claude"));
+		assert.equal(full.system[0].cache_control, undefined);
+
+		const nested = {
+			cache_control: { type: "ephemeral" },
+			system: [{ type: "text", text: HOST, cache_control: { type: "ephemeral" } }],
+			messages: [
+				{
+					role: "user",
+					content: [{ type: "tool_result", content: [{ type: "text", text: "ok", cache_control: { type: "ephemeral" } }] }],
+				},
+			],
+			tools: [{ name: "t1", cache_control: { type: "ephemeral" } }],
+		};
+		await onRequest(nested, ctx("anthropic", { mode: "append", persona: longId }, "claude"));
+		assert.equal(nested.system[0].cache_control, undefined);
+	});
+
+	it("原请求无 cache_control 时不主动添加", async () => {
+		const body = bodies.anthropic();
+		await onRequest(body, ctx("anthropic", { mode: "append", persona: longId }, "claude"));
+		assert.equal(body.system[0].cache_control, undefined);
+	});
+});
