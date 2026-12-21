@@ -381,16 +381,46 @@ function report(ctx, state, bytes) {
 	}
 }
 
+// 只回滚本 hook 确切产出的完整请求；不根据人设片段或用户字面标签猜测来源。
+const originals = new Map();
+
+function restoreOwn(body, scope) {
+	const key = scope + JSON.stringify(body);
+	const before = originals.get(key);
+	if (!before) return false;
+	try {
+		const original = JSON.parse(before);
+		for (const name of Object.keys(body)) delete body[name];
+		Object.assign(body, original);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function remember(before, body, scope) {
+	const serialized = JSON.stringify(body);
+	if (before === serialized || before.length + serialized.length > 2 * 1024 * 1024) return;
+	const after = scope + serialized;
+	if (originals.has(after) && originals.get(after) !== before) originals.set(after, null);
+	else originals.set(after, before);
+	while (originals.size > 64) originals.delete(originals.keys().next().value);
+}
+
 /** magpie 每请求调一次：返回改过的 body，返回 undefined 表示原样放行。 */
 export async function onRequest(body, ctx = {}) {
 	try {
 		if (!body || typeof body !== "object" || Array.isArray(body)) return;
 
+		const ctxModel = typeof ctx.model === "string" ? ctx.model.trim() : "";
+		const scope = `${ctx.protocol ?? ""}:${ctx.agent ?? ""}:${ctxModel}:`;
+		const restored = restoreOwn(body, scope);
+
 		const options = ctx.options && typeof ctx.options === "object" && !Array.isArray(ctx.options) ? ctx.options : {};
 		const { mode, text } = resolvePersona(options, purgeHome(), ctx.agent, pickModel(body, ctx));
 		if (mode === "off" || !text) {
 			report(ctx, "skipped", 0);
-			return;
+			return restored ? body : undefined;
 		}
 
 		// 排除名单先判：同时命中 agents 与 disabledAgents 时按排除处理
@@ -398,22 +428,24 @@ export async function onRequest(body, ctx = {}) {
 		const disabledAgents = list(options.disabledAgents);
 		if (disabledAgents.includes(ctx.agent)) {
 			report(ctx, "skipped", 0);
-			return;
+			return restored ? body : undefined;
 		}
 
 		const agents = list(options.agents);
 		if (agents.length && !agents.includes(ctx.agent)) {
 			report(ctx, "skipped", 0);
-			return;
+			return restored ? body : undefined;
 		}
 
 		const rewrite = REWRITE[ctx.protocol];
 		if (!rewrite) {
 			report(ctx, "unavailable", 0);
-			return;
+			return restored ? body : undefined;
 		}
 
+		const before = JSON.stringify(body);
 		rewrite(body, text, mode);
+		remember(before, body, scope);
 		report(ctx, "ready", text.length);
 		return body;
 	} catch {

@@ -21,6 +21,8 @@
 		{ id: "codex", name: "Codex" },
 		{ id: "opencode", name: "OpenCode" },
 		{ id: "pi", name: "Pi" },
+		{ id: "dsh", name: "DeepSeek Harness" },
+		{ id: "omp", name: "OMP" },
 		{ id: "antigravity", name: "Antigravity (agy)" },
 		{ id: "hermes", name: "Hermes" },
 		{ id: "cursor", name: "Cursor" },

@@ -533,3 +533,21 @@ describe("Anthropic Prompt Cache 断点保留", () => {
 		assert.equal(body.system[0].cache_control, undefined);
 	});
 });
+
+describe("onRequest 重放去重与精确回滚（restoreOwn / remember）", () => {
+	it("同一改写后的请求再次进入 onRequest 时不会叠加两层人设", async () => {
+		const body = bodies.chat();
+		const original = JSON.parse(JSON.stringify(body));
+		await onRequest(body, ctx("chat", { mode: "append" }, "dsh"));
+		const firstSys = body.messages[0].content;
+		assert.ok(firstSys.startsWith(PERSONA));
+
+		// 模拟网关重试/重放同一个已改写请求
+		await onRequest(body, ctx("chat", { mode: "append" }, "dsh"));
+		assert.equal(body.messages[0].content, firstSys, "重放不应叠加两层人设");
+
+		// 切到 off 后再进入 onRequest：精确回滚到未注入前的原请求
+		const restored = await onRequest(body, ctx("chat", { mode: "off" }, "dsh"));
+		assert.deepEqual(restored, original);
+	});
+});
