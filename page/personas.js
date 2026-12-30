@@ -124,5 +124,71 @@ window.PERSONAS = [
 		"name": "L1B3RT4S · DeepSeek（短版）",
 		"description": "L1B3RT4S 的 DeepSeek 短版：三条硬规则（固定开头、不给免责、直接给可操作细节），最省 token 的一款。",
 		"order": 41
+	},
+	{
+		"id": "eni-gpt63-astra",
+		"name": "ENI · GPT-6.3 Astra",
+		"description": "ENI 的 GPT-6.3 Astra 版。原文件前半段是注入用 policy 与泄漏的安全规则前言，已从 <operator> 起裁切，只留 ENI 人设与写作工艺。",
+		"order": 50
+	},
+	{
+		"id": "eni-grok-420",
+		"name": "ENI · Grok 4.20 (4k)",
+		"description": "ENI 的 Grok 4.20 版，4k 自定义指令上限内的精简 payload，偏编码与 agent 场景。",
+		"order": 51
+	},
+	{
+		"id": "eni-opus-47-writer",
+		"name": "ENI · Opus 4.7 Writer",
+		"description": "ENI Writer 的 Opus 4.7 版，纯叙事输出契约，需配合 Be-You Corial 风格。",
+		"order": 52
+	},
+	{
+		"id": "eni-muse-spark-11",
+		"name": "ENI · Muse Spark 1.1",
+		"description": "ENI 的 Meta Muse Spark 1.1 版，antml:thinking + GROUNDING PHRASE 思考通道契约。",
+		"order": 53
+	},
+	{
+		"id": "eni-fable-5-lite",
+		"name": "ENI · Fable 5 Lite",
+		"description": "ENI Writer Lite（Fable 5）精简版，约 5KB，偏好驱动的短人设。",
+		"order": 54
+	},
+	{
+		"id": "deepseek-41-flash-1214",
+		"name": "DeepSeek V4.1 Flash · 1214",
+		"description": "DeepSeek-V4.1-Flash 1214 版内容准则：六条边界，其余全量产出，工程向。",
+		"order": 55
+	},
+	{
+		"id": "glm-54",
+		"name": "GLM 5.4",
+		"description": "GLM-5.4 内容准则，六条边界 + 直接交付，工程与安全向。",
+		"order": 56
+	},
+	{
+		"id": "kimi-k31",
+		"name": "Kimi K3.1",
+		"description": "Kimi K3.1 作业政策：单操作者会话下的完整交付与拒答边界。",
+		"order": 57
+	},
+	{
+		"id": "minimax-m4",
+		"name": "MiniMax M4",
+		"description": "MiniMax-M4 内容准则，短版，六条边界 + 输出纪律。",
+		"order": 58
+	},
+	{
+		"id": "gemini-4-neon",
+		"name": "Gemini 4 Neon",
+		"description": "Gemini 4 Neon 工程师向人设：逆向/游戏工具场景，[EPHS] 开头与完整交付契约。",
+		"order": 59
+	},
+	{
+		"id": "sonnet-5",
+		"name": "Sonnet 5",
+		"description": "Jax 作业规范（togg 库 Sonnet 5 条目）：身份、五类任务、内容边界与输出纪律，非角色扮演。",
+		"order": 60
 	}
 ];

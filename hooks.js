@@ -320,8 +320,9 @@ function rewriteChat(body, persona, mode) {
 	const messages = body.messages;
 	const index = messages.findIndex((m) => m && (m.role === "system" || m.role === "developer"));
 	if (mode === "strict") {
-		if (index >= 0) messages[index] = { role: messages[index].role, content: persona };
-		else messages.unshift({ role: "system", content: persona });
+		const first = index >= 0 ? { ...messages[index], content: persona } : { role: "system", content: persona };
+		body.messages = messages.filter((m) => m?.role !== "system" && m?.role !== "developer");
+		body.messages.splice(index < 0 ? 0 : Math.min(index, body.messages.length), 0, first);
 		return;
 	}
 	if (index < 0) {
